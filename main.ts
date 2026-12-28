@@ -1,4 +1,4 @@
-import { App, Platform, Plugin, PluginSettingTab, Setting, addIcon } from "obsidian";
+import { App, type MarkdownView, Platform, Plugin, PluginSettingTab, Setting, addIcon } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import { Extension, Compartment } from "@codemirror/state";
 import {
@@ -11,20 +11,67 @@ import {
 export default class TaskHiderPlugin extends Plugin {
   private statusBar: HTMLElement | null = null;
   settings: TaskHiderSettings;
-  private settingsCompartment = new Compartment();
+  private readonly settingsCompartment = new Compartment();
 
-  async toggleCompletedTaskView() {
-    this.settings.hiddenState = !this.settings.hiddenState;
+  // A new object on every load lets delayed callbacks recognize an old plugin instance.
+  private session?: { layoutReady: boolean };
+  private settingsQueue = Promise.resolve();
+  private settingsTab: TaskHiderSettingTab;
 
-    // Toggle body class for preview mode CSS
-    document.body.toggleClass("hide-completed-tasks", this.settings.hiddenState);
-
-    this.updateEditorExtensions();
-    if (this.statusBar) this.updateStatusBar();
-    await this.saveSettings();
+  toggleCompletedTaskView() {
+    return this.syncSettings({ hiddenState: !this.settings.hiddenState });
   }
 
-  updateStatusBar() {
+  onExternalSettingsChange() {
+    return this.syncSettings();
+  }
+
+  // Apply local changes immediately. Serialize reads and writes so a second toggle
+  // or a sync notification can't cause an older snapshot to replace a newer one.
+  syncSettings(change?: Partial<TaskHiderSettings>): Promise<void> {
+    const session = this.session;
+    if (!session) return Promise.resolve();
+    if (change) this.applySettings(change);
+
+    const task = this.settingsQueue.then(async () => {
+      // Sync may already have replaced data.json before Obsidian notifies us.
+      // Merge just the local field into the latest preferences.
+      const data = await this.loadData();
+      if (session !== this.session) return;
+      const next: TaskHiderSettings = { ...DEFAULT_SETTINGS, ...data, ...change };
+      if (change) await this.saveData(next);
+
+      // Only the last queued operation can reconcile the UI with disk.
+      if (session !== this.session || task !== this.settingsQueue) return;
+      const refreshTab =
+        next.hideSubBullets !== this.settings.hideSubBullets ||
+        next.showStatusBar !== this.settings.showStatusBar;
+      this.applySettings(next);
+      if (refreshTab && this.settingsTab.containerEl?.isConnected) {
+        this.settingsTab.display();
+      }
+    }).catch((error) => {
+      console.error("Failed to sync Completed Task Display settings:", error);
+    });
+    this.settingsQueue = task;
+    return task;
+  }
+
+  private applySettings(next: Partial<TaskHiderSettings>) {
+    const { hiddenState, hideSubBullets, showStatusBar } = this.settings;
+    // Newly opened editors use the object captured by createEditorExtension().
+    Object.assign(this.settings, next);
+    const toggled = hiddenState !== this.settings.hiddenState;
+    const visibilityChanged = toggled || hideSubBullets !== this.settings.hideSubBullets;
+    if (visibilityChanged) this.updateEditorExtensions();
+    if (!this.session?.layoutReady) return;
+    if (visibilityChanged) this.updateBodyClasses();
+    if (showStatusBar !== this.settings.showStatusBar || (toggled && this.statusBar)) {
+      this.updateStatusBar();
+    }
+  }
+
+  private updateStatusBar() {
     // A synced desktop preference can be true even on a phone or tablet.
     if (Platform.isMobile) return;
 
@@ -47,23 +94,15 @@ export default class TaskHiderPlugin extends Plugin {
   /**
    * Update body classes to reflect current settings
    */
-  updateBodyClasses() {
+  private updateBodyClasses() {
     document.body.toggleClass("hide-completed-tasks", this.settings.hiddenState);
     document.body.toggleClass("hide-sub-bullets", this.settings.hideSubBullets);
-  }
-
-  async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
-  }
-
-  async saveSettings() {
-    await this.saveData(this.settings);
   }
 
   /**
    * Create the CodeMirror extension with current settings
    */
-  createEditorExtension(): Extension {
+  private createEditorExtension(): Extension {
     return [
       this.settingsCompartment.of(taskHiderSettingsFacet.of(this.settings)),
       hideTasksField,
@@ -73,29 +112,34 @@ export default class TaskHiderPlugin extends Plugin {
   /**
    * Update all editor instances to use the new settings
    */
-  updateEditorExtensions() {
-    // Get all markdown views and dispatch compartment reconfigure
+  private updateEditorExtensions() {
     this.app.workspace.iterateAllLeaves((leaf) => {
-      if (leaf.view.getViewType() === "markdown") {
-        const view = (leaf.view as any).editor;
-        if (view && view.cm) {
-          const cm = view.cm as EditorView;
-
-          // Use compartment reconfiguration to update settings
-          // This properly updates the facet value without removing Obsidian's extensions
-          cm.dispatch({
-            effects: this.settingsCompartment.reconfigure(
-              taskHiderSettingsFacet.of(this.settings)
-            ),
-          });
-        }
+      try {
+        if (leaf.view.getViewType() !== "markdown") return;
+        const editor = (leaf.view as MarkdownView).editor;
+        const cm = (editor as typeof editor & { cm?: EditorView })?.cm;
+        cm?.dispatch({
+          // Only reconfigure this plugin. No text or selection changes to filter.
+          filter: false,
+          effects: this.settingsCompartment.reconfigure(taskHiderSettingsFacet.of(this.settings)),
+        });
+      } catch (error) {
+        // A broken editor must not prevent updates to the rest of the vault.
+        console.error("Failed to update Completed Task Display in one editor:", error);
       }
     });
   }
 
   async onload() {
     // Let Obsidian report failures in the required startup steps.
-    await this.loadSettings();
+    const session = { layoutReady: false };
+    this.session = session;
+    this.settingsQueue = this.loadData().then((data) => {
+      if (this.session === session) this.settings = { ...DEFAULT_SETTINGS, ...data };
+    });
+    await this.settingsQueue;
+    if (this.session !== session) return;
+
     const toggle = () => this.toggleCompletedTaskView();
     this.addCommand({
       id: "toggle-completed-task-view",
@@ -104,9 +148,12 @@ export default class TaskHiderPlugin extends Plugin {
       callback: toggle,
     });
     this.registerEditorExtension(this.createEditorExtension());
-    this.addSettingTab(new TaskHiderSettingTab(this.app, this));
+    this.settingsTab = new TaskHiderSettingTab(this.app, this);
+    this.addSettingTab(this.settingsTab);
 
     this.app.workspace.onLayoutReady(() => {
+      if (this.session !== session) return;
+      session.layoutReady = true;
       this.updateBodyClasses();
       this.updateStatusBar();
 
@@ -118,6 +165,16 @@ export default class TaskHiderPlugin extends Plugin {
         console.error("Failed to add Completed Task Display ribbon button:", error);
       }
     });
+  }
+
+  onunload() {
+    const ready = this.session?.layoutReady;
+    this.session = undefined;
+    this.statusBar = null;
+    if (ready) {
+      document.body.toggleClass("hide-completed-tasks", false);
+      document.body.toggleClass("hide-sub-bullets", false);
+    }
   }
 }
 
@@ -141,11 +198,8 @@ class TaskHiderSettingTab extends PluginSettingTab {
         .setName("Show status bar message")
         .setDesc("Display 'Hiding/Showing Completed Tasks' in the status bar")
         .addToggle((toggle) =>
-          toggle.setValue(this.plugin.settings.showStatusBar).onChange(async (value) => {
-            this.plugin.settings.showStatusBar = value;
-            this.plugin.updateStatusBar();
-            await this.plugin.saveSettings();
-          }),
+          toggle.setValue(this.plugin.settings.showStatusBar)
+            .onChange((showStatusBar) => this.plugin.syncSettings({ showStatusBar })),
         );
     }
 
@@ -155,16 +209,8 @@ class TaskHiderSettingTab extends PluginSettingTab {
         "In Edit/Live Preview mode: hide sub-bullets (indented items) beneath completed tasks. Note: In Reading view, sub-bullets are automatically hidden with their parent task.",
       )
       .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.hideSubBullets).onChange(async (value) => {
-          this.plugin.settings.hideSubBullets = value;
-          await this.plugin.saveSettings();
-
-          // Update body classes for CSS
-          this.plugin.updateBodyClasses();
-
-          // Update all editor extensions with new settings
-          this.plugin.updateEditorExtensions();
-        }),
+        toggle.setValue(this.plugin.settings.hideSubBullets)
+          .onChange((hideSubBullets) => this.plugin.syncSettings({ hideSubBullets })),
       );
   }
 }
