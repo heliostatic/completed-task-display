@@ -1,6 +1,8 @@
 // Mock obsidian module for testing
 // Only includes the exports used by main.ts
 
+export const Platform = { isMobile: false };
+
 export class App {}
 
 export class Plugin {

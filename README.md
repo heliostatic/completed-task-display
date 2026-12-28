@@ -5,10 +5,10 @@ An [Obsidian](https://obsidian.md) plugin that allows you to toggle the visibili
 ## Features
 
 - **Toggle completed tasks** - Hide or show completed `[x]` tasks with a single click
-- **Ribbon button** - Quick access from the Obsidian ribbon
+- **Quick access** - Use the ribbon on desktop and tablets or pin the command on mobile
 - **Command palette** - Use `Toggle Completed Task View` command
-- **Status bar indicator** - Shows current state (Hiding/Showing Completed Tasks)
-- **Settings panel** - Configure status bar visibility and sub-bullet hiding
+- **Desktop status bar** - Shows whether completed tasks are hidden or visible
+- **Settings panel** - Configure sub-bullet hiding and the desktop status bar
 - **Hide sub-bullets** - Optionally hide indented items beneath completed tasks (Edit/Live Preview mode only)
 - **Persistent state** - Remembers your preferences between sessions
 - **Custom task status support** - Only hides `[x]` and `[X]`, preserving custom statuses like `[?]`, `[!]`, `[/]`
@@ -38,15 +38,22 @@ An [Obsidian](https://obsidian.md) plugin that allows you to toggle the visibili
 
 ### Toggle Completed Tasks
 
-**Using the Ribbon:**
-- Click the tasks icon in the left ribbon
+Run **Toggle Completed Task View** to switch between hiding and showing completed tasks across your vault. Run it again to switch back. Your notes stay unchanged.
 
-**Using Command Palette:**
-- Press `Ctrl/Cmd + P`
-- Search for "Toggle Completed Task View"
+#### Android and iOS (Obsidian 1.16 and later)
 
-**Status Bar:**
-- Check the status bar at the bottom to see current state
+While editing a note, tap **Commands** above the keyboard and search for **Toggle Completed Task View**. Swipe along the toolbar if you don't see **Commands**.
+
+To keep the toggle one tap away, choose where you want it.
+
+- **While editing** — Open **Settings → Interface → [Editor toolbar](https://obsidian.md/help/keyboard) → Add a command** and select **Toggle Completed Task View**.
+- **Outside the editor** — On phones with Native interface enabled, open **Settings → Interface → [Navigation](https://obsidian.md/help/navigation) → Add a command** and select the same command. If the bar is full, look under **More options (•••)**.
+
+Phones use the navigation bar in place of the [ribbon](https://obsidian.md/help/ribbon). On tablets with the ribbon visible, you can also tap **Task Hider**.
+
+#### Desktop
+
+Press `Ctrl+P` (Windows/Linux) or `Cmd+P` (macOS) and search for **Toggle Completed Task View**, or click **Task Hider** in the ribbon. The optional status bar message shows the current state.
 
 ### Supported Task Formats
 
@@ -66,9 +73,8 @@ All other task statuses remain visible:
 
 Access settings via Settings → Community Plugins → Completed Task Display:
 
-**Show status bar message**
-- Toggle the status bar indicator on/off
-- Shows "Hiding/Showing Completed Tasks" in the status bar
+**Show status bar message** (desktop only)
+- Show or hide the status bar indicator. Using the plugin on mobile preserves your desktop preference.
 
 **Hide sub-bullets** (Edit/Live Preview mode only)
 - When enabled, hides indented items (sub-bullets) beneath completed tasks
@@ -162,10 +168,7 @@ completed-task-display/
 
 ### How It Works
 
-The plugin uses CSS classes to toggle visibility:
-1. Adds `hide-completed-tasks` class to document body when active
-2. CSS selectors target completed tasks in both Reading and Edit modes
-3. State is persisted using Obsidian's data storage API
+Reading view uses the `hide-completed-tasks` body class and CSS. Edit and Live Preview use CodeMirror decorations to mark completed lines and CSS to collapse them. The plugin saves the toggle state using Obsidian's data storage API.
 
 ### Dependencies
 
