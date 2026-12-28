@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, Setting, addIcon, PluginManifest } from "obsidian";
+import { App, Platform, Plugin, PluginSettingTab, Setting, addIcon } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import { Extension, Compartment } from "@codemirror/state";
 import {
@@ -9,14 +9,9 @@ import {
 } from "./decorations";
 
 export default class TaskHiderPlugin extends Plugin {
-  statusBar: HTMLElement | null = null;
+  private statusBar: HTMLElement | null = null;
   settings: TaskHiderSettings;
   private settingsCompartment = new Compartment();
-
-  constructor(app: App, manifest: PluginManifest) {
-    super(app, manifest);
-    // Status bar will be created in onload to ensure proper initialization on mobile
-  }
 
   async toggleCompletedTaskView() {
     this.settings.hiddenState = !this.settings.hiddenState;
@@ -24,16 +19,29 @@ export default class TaskHiderPlugin extends Plugin {
     // Toggle body class for preview mode CSS
     document.body.toggleClass("hide-completed-tasks", this.settings.hiddenState);
 
-    if (this.statusBar && this.settings.showStatusBar) {
+    this.updateEditorExtensions();
+    if (this.statusBar) this.updateStatusBar();
+    await this.saveSettings();
+  }
+
+  updateStatusBar() {
+    // A synced desktop preference can be true even on a phone or tablet.
+    if (Platform.isMobile) return;
+
+    try {
+      if (!this.settings.showStatusBar) {
+        this.statusBar?.remove();
+        this.statusBar = null;
+        return;
+      }
+
+      this.statusBar ??= this.addStatusBarItem();
       this.statusBar.setText(
         this.settings.hiddenState ? "Hiding Completed Tasks" : "Showing Completed Tasks",
       );
+    } catch (error) {
+      console.error("Failed to update Completed Task Display status bar:", error);
     }
-
-    // Update all editor instances with new settings
-    this.updateEditorExtensions();
-
-    await this.saveSettings();
   }
 
   /**
@@ -86,62 +94,30 @@ export default class TaskHiderPlugin extends Plugin {
   }
 
   async onload() {
-    try {
-      // Load settings first
-      await this.loadSettings();
+    // Let Obsidian report failures in the required startup steps.
+    await this.loadSettings();
+    const toggle = () => this.toggleCompletedTaskView();
+    this.addCommand({
+      id: "toggle-completed-task-view",
+      name: "Toggle Completed Task View",
+      icon: "list-checks",
+      callback: toggle,
+    });
+    this.registerEditorExtension(this.createEditorExtension());
+    this.addSettingTab(new TaskHiderSettingTab(this.app, this));
 
-      // Create status bar item if enabled
-      if (this.settings.showStatusBar) {
-        this.statusBar = this.addStatusBarItem();
+    this.app.workspace.onLayoutReady(() => {
+      this.updateBodyClasses();
+      this.updateStatusBar();
+
+      // Phones can use the command even when the ribbon is unavailable.
+      try {
+        addIcon("tasks", taskShowIcon);
+        this.addRibbonIcon("tasks", "Task Hider", toggle);
+      } catch (error) {
+        console.error("Failed to add Completed Task Display ribbon button:", error);
       }
-
-      // Register command (available immediately)
-      this.addCommand({
-        id: "toggle-completed-task-view",
-        name: "Toggle Completed Task View",
-        callback: () => {
-          this.toggleCompletedTaskView();
-        },
-      });
-
-      // Add settings tab
-      this.addSettingTab(new TaskHiderSettingTab(this.app, this));
-
-      // Register CodeMirror extension for hiding tasks
-      this.registerEditorExtension(this.createEditorExtension());
-
-      // Wait for workspace to be ready before manipulating DOM and UI
-      // This is especially important on mobile platforms like iOS
-      this.app.workspace.onLayoutReady(() => {
-        try {
-          // Set initial body classes for preview mode
-          this.updateBodyClasses();
-
-          // Update status bar if enabled
-          if (this.statusBar && this.settings.showStatusBar) {
-            this.statusBar.setText(
-              this.settings.hiddenState ? "Hiding Completed Tasks" : "Showing Completed Tasks",
-            );
-          }
-
-          // Register icon and ribbon button
-          addIcon("tasks", taskShowIcon);
-          this.addRibbonIcon("tasks", "Task Hider", () => {
-            this.toggleCompletedTaskView();
-          });
-        } catch (error) {
-          console.error("Failed to initialize Completed Task Display UI:", error);
-        }
-      });
-    } catch (error) {
-      console.error("Failed to load Completed Task Display plugin:", error);
-      // Ensure default settings even if loading fails
-      this.settings = DEFAULT_SETTINGS;
-    }
-  }
-
-  onunload() {
-    // CodeMirror extensions are automatically cleaned up by Obsidian
+    });
   }
 }
 
@@ -160,30 +136,18 @@ class TaskHiderSettingTab extends PluginSettingTab {
 
     containerEl.createEl("h2", { text: "Completed Task Display Settings" });
 
-    new Setting(containerEl)
-      .setName("Show status bar message")
-      .setDesc("Display 'Hiding/Showing Completed Tasks' in the status bar")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.showStatusBar)
-          .onChange(async (value) => {
+    if (!Platform.isMobile) {
+      new Setting(containerEl)
+        .setName("Show status bar message")
+        .setDesc("Display 'Hiding/Showing Completed Tasks' in the status bar")
+        .addToggle((toggle) =>
+          toggle.setValue(this.plugin.settings.showStatusBar).onChange(async (value) => {
             this.plugin.settings.showStatusBar = value;
+            this.plugin.updateStatusBar();
             await this.plugin.saveSettings();
-
-            // Update status bar visibility
-            if (value && !this.plugin.statusBar) {
-              this.plugin.statusBar = this.plugin.addStatusBarItem();
-              this.plugin.statusBar.setText(
-                this.plugin.settings.hiddenState
-                  ? "Hiding Completed Tasks"
-                  : "Showing Completed Tasks",
-              );
-            } else if (!value && this.plugin.statusBar) {
-              this.plugin.statusBar.remove();
-              this.plugin.statusBar = null;
-            }
           }),
-      );
+        );
+    }
 
     new Setting(containerEl)
       .setName("Hide sub-bullets")
